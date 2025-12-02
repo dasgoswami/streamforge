@@ -1,9 +1,8 @@
 """StreamForge - A Python library for building flexible data transformation pipelines."""
 
-from .pipeline import Pipeline, AsyncPipeline
-from .transforms import Transform, AsyncTransform
-from .config import RetryConfig
-from .exceptions import StreamForgeError, TransformError, RetryExhaustedError
+from .pipeline import Pipeline, ExecutionMode, RetryConfig
+from .transforms import map_transform, filter_transform, reduce_transform
+from .exceptions import StreamForgeError, PipelineError, TransformError, RetryExhaustedError
 
 __version__ = "0.1.0"
 __author__ = "StreamForge Team"
@@ -11,11 +10,13 @@ __email__ = "team@streamforge.dev"
 
 __all__ = [
     "Pipeline",
-    "AsyncPipeline", 
-    "Transform",
-    "AsyncTransform",
+    "ExecutionMode", 
     "RetryConfig",
+    "map_transform",
+    "filter_transform", 
+    "reduce_transform",
     "StreamForgeError",
+    "PipelineError",
     "TransformError",
     "RetryExhaustedError",
 ]
