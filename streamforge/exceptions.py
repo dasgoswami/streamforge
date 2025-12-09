@@ -2,41 +2,35 @@
 
 
 class StreamForgeError(Exception):
-    """Base exception for StreamForge errors."""
+    """Base exception for all StreamForge errors."""
     pass
 
 
 class PipelineError(StreamForgeError):
-    """Exception raised during pipeline execution."""
-    
-    def __init__(self, message: str, transform_index: int = None, original_error: Exception = None):
-        """Initialize pipeline error.
-        
-        Args:
-            message: Error description
-            transform_index: Index of the transform that failed
-            original_error: The original exception that caused this error
-        """
-        super().__init__(message)
-        self.transform_index = transform_index
-        self.original_error = original_error
-
-
-class TransformError(StreamForgeError):
-    """Exception raised during data transformation."""
+    """Raised when there's an error in pipeline configuration or execution."""
     pass
 
 
-class RetryExhaustedError(StreamForgeError):
-    """Exception raised when retry attempts are exhausted."""
+class TransformationError(StreamForgeError):
+    """Raised when a transformation fails."""
     
-    def __init__(self, attempts: int, last_error: Exception):
-        """Initialize retry exhausted error.
-        
-        Args:
-            attempts: Number of retry attempts made
-            last_error: The final error that caused failure
-        """
-        super().__init__(f"Retry exhausted after {attempts} attempts")
+    def __init__(self, message: str, transform_name: str = None, original_error: Exception = None):
+        super().__init__(message)
+        self.transform_name = transform_name
+        self.original_error = original_error
+
+
+class RetryExhaustedError(StreamForgeError):
+    """Raised when all retry attempts have been exhausted."""
+    
+    def __init__(self, message: str, attempts: int = None):
+        super().__init__(message)
         self.attempts = attempts
-        self.last_error = last_error
+
+
+class ValidationError(StreamForgeError):
+    """Raised when data validation fails."""
+    
+    def __init__(self, message: str, invalid_data: any = None):
+        super().__init__(message)
+        self.invalid_data = invalid_data

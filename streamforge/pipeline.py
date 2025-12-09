@@ -1,167 +1,99 @@
-"""Core pipeline implementation for StreamForge."""
-
 import asyncio
-from typing import Any, Callable, List, Optional, Union, AsyncIterator
-from dataclasses import dataclass
-from enum import Enum
-
-
-class ExecutionMode(Enum):
-    """Pipeline execution modes."""
-    SYNC = "sync"
-    ASYNC = "async"
-
-
-@dataclass
-class RetryConfig:
-    """Configuration for retry mechanisms."""
-    max_attempts: int = 3
-    delay: float = 1.0
-    backoff_factor: float = 2.0
-    exceptions: tuple = (Exception,)
+from typing import Any, List, Callable, Optional, Union, AsyncGenerator, Generator
+from .exceptions import PipelineError, TransformationError, RetryExhaustedError
 
 
 class Pipeline:
-    """Main pipeline class for chaining transformations."""
+    """A flexible data transformation pipeline with sync/async support."""
     
-    def __init__(self, mode: ExecutionMode = ExecutionMode.SYNC):
-        """Initialize pipeline with execution mode.
-        
-        Args:
-            mode: Execution mode (sync or async)
-        """
-        self._transforms: List[Callable] = []
-        self._mode = mode
-        self._retry_config = RetryConfig()
-        self._error_handlers: List[Callable] = []
+    def __init__(self, retry_attempts: int = 3, retry_delay: float = 1.0):
+        self.transforms: List[Callable] = []
+        self.retry_attempts = retry_attempts
+        self.retry_delay = retry_delay
+        self._is_async = False
     
     def add_transform(self, transform: Callable) -> 'Pipeline':
-        """Add a transformation to the pipeline.
-        
-        Args:
-            transform: Function to transform data
-            
-        Returns:
-            Self for method chaining
-        """
-        self._transforms.append(transform)
+        """Add a transformation to the pipeline."""
+        self.transforms.append(transform)
+        if asyncio.iscoroutinefunction(transform):
+            self._is_async = True
         return self
     
-    def with_retry(self, config: RetryConfig) -> 'Pipeline':
-        """Configure retry behavior.
-        
-        Args:
-            config: Retry configuration
-            
-        Returns:
-            Self for method chaining
-        """
-        self._retry_config = config
-        return self
+    def __rshift__(self, transform: Callable) -> 'Pipeline':
+        """Allow chaining with >> operator."""
+        return self.add_transform(transform)
     
-    def on_error(self, handler: Callable) -> 'Pipeline':
-        """Add error handler.
+    def process(self, data: Any) -> Any:
+        """Process data through the pipeline synchronously."""
+        if self._is_async:
+            raise PipelineError("Pipeline contains async transforms, use process_async instead")
         
-        Args:
-            handler: Function to handle errors
-            
-        Returns:
-            Self for method chaining
-        """
-        self._error_handlers.append(handler)
-        return self
+        result = data
+        for i, transform in enumerate(self.transforms):
+            result = self._execute_with_retry(transform, result, i)
+        return result
     
-    async def _execute_with_retry(self, transform: Callable, data: Any) -> Any:
-        """Execute transform with retry logic.
+    async def process_async(self, data: Any) -> Any:
+        """Process data through the pipeline asynchronously."""
+        result = data
+        for i, transform in enumerate(self.transforms):
+            if asyncio.iscoroutinefunction(transform):
+                result = await self._execute_async_with_retry(transform, result, i)
+            else:
+                result = self._execute_with_retry(transform, result, i)
+        return result
+    
+    def stream(self, data_stream) -> Generator[Any, None, None]:
+        """Process a stream of data synchronously."""
+        if self._is_async:
+            raise PipelineError("Pipeline contains async transforms, use stream_async instead")
         
-        Args:
-            transform: Transform function to execute
-            data: Input data
-            
-        Returns:
-            Transformed data
-            
-        Raises:
-            Exception: If all retry attempts fail
-        """
-        last_exception = None
-        delay = self._retry_config.delay
-        
-        for attempt in range(self._retry_config.max_attempts):
+        for item in data_stream:
             try:
-                if asyncio.iscoroutinefunction(transform):
-                    return await transform(data)
-                else:
-                    return transform(data)
-            except self._retry_config.exceptions as e:
-                last_exception = e
-                if attempt < self._retry_config.max_attempts - 1:
-                    await asyncio.sleep(delay)
-                    delay *= self._retry_config.backoff_factor
-                    
-                # Notify error handlers
-                for handler in self._error_handlers:
-                    try:
-                        if asyncio.iscoroutinefunction(handler):
-                            await handler(e, attempt + 1, data)
-                        else:
-                            handler(e, attempt + 1, data)
-                    except Exception:
-                        pass  # Don't let error handlers break the pipeline
-        
-        raise last_exception
+                yield self.process(item)
+            except Exception as e:
+                # Log error and continue with next item
+                print(f"Error processing item: {e}")
+                continue
     
-    def execute(self, data: Any) -> Any:
-        """Execute pipeline synchronously.
-        
-        Args:
-            data: Input data to transform
-            
-        Returns:
-            Transformed data
-        """
-        if self._mode == ExecutionMode.ASYNC:
-            raise ValueError("Cannot execute async pipeline synchronously")
-            
-        result = data
-        for transform in self._transforms:
-            result = transform(result)
-        return result
-    
-    async def execute_async(self, data: Any) -> Any:
-        """Execute pipeline asynchronously.
-        
-        Args:
-            data: Input data to transform
-            
-        Returns:
-            Transformed data
-        """
-        result = data
-        for transform in self._transforms:
-            result = await self._execute_with_retry(transform, result)
-        return result
-    
-    async def stream(self, data_stream: AsyncIterator[Any]) -> AsyncIterator[Any]:
-        """Process streaming data through the pipeline.
-        
-        Args:
-            data_stream: Async iterator of input data
-            
-        Yields:
-            Transformed data items
-        """
+    async def stream_async(self, data_stream) -> AsyncGenerator[Any, None]:
+        """Process a stream of data asynchronously."""
         async for item in data_stream:
             try:
-                result = await self.execute_async(item)
+                result = await self.process_async(item)
                 yield result
             except Exception as e:
-                # Final error handling - could yield error or skip
-                for handler in self._error_handlers:
-                    try:
-                        if asyncio.iscoroutinefunction(handler):
-                            await handler(e, -1, item)
-                        else:
-                            handler(e, -1, item)
-                    except Exception:
-                        pass
+                # Log error and continue with next item
+                print(f"Error processing item: {e}")
+                continue
+    
+    def _execute_with_retry(self, transform: Callable, data: Any, step: int) -> Any:
+        """Execute a transform with retry logic."""
+        for attempt in range(self.retry_attempts + 1):
+            try:
+                return transform(data)
+            except Exception as e:
+                if attempt == self.retry_attempts:
+                    raise RetryExhaustedError(
+                        f"Transform at step {step} failed after {self.retry_attempts} retries: {e}"
+                    )
+                print(f"Attempt {attempt + 1} failed for step {step}: {e}")
+                # Only sleep if not the last attempt
+                if attempt < self.retry_attempts:
+                    import time
+                    time.sleep(self.retry_delay)
+    
+    async def _execute_async_with_retry(self, transform: Callable, data: Any, step: int) -> Any:
+        """Execute an async transform with retry logic."""
+        for attempt in range(self.retry_attempts + 1):
+            try:
+                return await transform(data)
+            except Exception as e:
+                if attempt == self.retry_attempts:
+                    raise RetryExhaustedError(
+                        f"Async transform at step {step} failed after {self.retry_attempts} retries: {e}"
+                    )
+                print(f"Async attempt {attempt + 1} failed for step {step}: {e}")
+                # Only sleep if not the last attempt
+                if attempt < self.retry_attempts:
+                    await asyncio.sleep(self.retry_delay)
